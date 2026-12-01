@@ -15,6 +15,7 @@ General:
   EnableSounds: true
 GUI:
   UseDarkStyle: false
+  LogoUrl: "/static/hcru_logo.png"
   EnableFontScaling: false
   FontDpi: 96
   WidgetScale: 1.0
