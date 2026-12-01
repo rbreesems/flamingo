@@ -8,7 +8,7 @@
 </head>
 <body>
 <header>
-  <h1>Flamingo MeshApp</h1>
+  <h1><img id="logo" alt="" width="32" height="32" hidden>Flamingo MeshApp</h1>
   <nav id="nav"></nav>
   <div class="pill"><span class="dot" id="dot"></span><span id="pillText">connecting to server...</span></div>
 </header>
@@ -90,6 +90,8 @@
       </fieldset>
       <fieldset><legend>Display</legend>
         <label title="Dark or light colour theme"><input type="checkbox" data-cfg="UseDarkStyle"> Use Dark Style</label>
+        <label>Logo image URL <input type="text" id="logoUrl" size="40" placeholder="/static/..."></label>
+        <span class="hint">URL or path served by this app; leave empty to hide the logo. Missing images are hidden automatically. Press Enter to apply.</span>
       </fieldset>
       <div><button class="btn primary" id="btnSaveCfg">Save Config</button> <span class="hint" id="cfgPath"></span></div>
     </div>

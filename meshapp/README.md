@@ -34,7 +34,7 @@ Then visit the the `Settings` tab, `GUI` subtab and enable Dark Style if desired
 
 ### Settings location
 
-All settings are saved in the user's home directory to a directory named `.flamingo_meshapp` in a file named `meshapp_config.yml` so that settings persist between app runs.  This directory will also have a file named `meshapp_nodedb.yml` that contains information about known nodes, delete this file when the app is inactive if you want to start with a fresh node database. 
+All settings are saved in the user's home directory to a directory named `.flamingo_meshapp` in a file named `meshapp_config.yml` so that settings persist between app runs.  A commented starting point is available in `meshapp/src/meshapp_config.example.yml`.  This directory will also have a file named `meshapp_nodedb.yml` that contains information about known nodes, delete this file when the app is inactive if you want to start with a fresh node database. 
 
 ### Device Connection
 

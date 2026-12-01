@@ -406,6 +406,7 @@ class MeshWebApp(object):
                 "AutoTapbackChannel": g('General:AutoTapbackChannel', default=0),
                 "LogDirectory": str(g('General:LogDirectory', default='') or ''),
                 "UseDarkStyle": bool(g('GUI:UseDarkStyle', default=False)),
+                "LogoUrl": str(g('GUI:LogoUrl', default='') or '').strip(),
                 "ConfigPath": MeshAppContext.getConfigFilePath()}
 
     @staticmethod
@@ -1021,6 +1022,8 @@ class MeshWebApp(object):
             return   # an empty keyword is not saved (same as the GUI)
         if key == "AutoTapbackChannel" and value not in range(AUTO_TAPBACK_CHANNEL_COUNT):
             return
+        if key == "LogoUrl":
+            value = value.strip()
         if key == "LogDirectory":
             value = value.strip()
             if value and not os.path.isdir(value):

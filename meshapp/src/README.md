@@ -34,6 +34,7 @@ meshmain.py / meshmain_tli.py / meshmain_webapp.py
 | --- | --- |
 | `utils.py` | `MeshAppContext`, node model, config load/save, message logging, serial-port helpers, and shared radio utilities |
 | `default_config.py` | Default YAML configuration used when settings are missing |
+| `meshapp_config.example.yml` | Sample configuration to copy to `~/.flamingo_meshapp/meshapp_config.yml` |
 | `pyside_imports.py` | PySide6 compatibility imports used by `utils.py`; the terminal and web apps install an empty stub before importing `utils` so Qt is not required |
 | `meshapp.ui` | Qt Designer definition of the desktop window |
 | `meshapp.py` | Generated Qt UI module imported by `meshmain.py` |
@@ -165,10 +166,17 @@ does not disconnect the radio.
 | `web/index.html` | Page markup |
 | `web/static/app.js` | Browser state, WebSocket handling, rendering, composer, emoji picker, and settings UI |
 | `web/static/style.css` | Dark/light theme and layout |
+| `web/static/hcru_logo.png` | Default logo shown beside the web app title |
 
 `index.html` is read when the server starts, so restart the web app after
-editing it. The static JavaScript and CSS files are served directly from
+editing it. The static JavaScript, CSS, and images are served directly from
 `web/static/` through the `/static/` route.
+
+The logo comes from the `GUI:LogoUrl` setting (also editable in Settings →
+Display). Set it to a URL or a path served by the web app, such as
+`/static/your_logo.png` for an image placed in `web/static/`; an empty value
+hides the logo. If the configured image cannot be loaded, the logo is hidden
+rather than showing a broken-image icon.
 
 ### HTTP and WebSocket routes
 
@@ -177,7 +185,7 @@ editing it. The static JavaScript and CSS files are served directly from
 | `GET /` | Main page; requires the token when one is configured |
 | `GET /ws` | WebSocket for snapshots, events, and commands |
 | `GET /api/emojis` | Emoji catalogue used by the browser picker |
-| `GET /static/...` | JavaScript and CSS assets |
+| `GET /static/...` | JavaScript, CSS, and image assets |
 
 WebSocket commands include `connect`, `close`, `send`, `addDm`, `nodeAction`,
 `config`, `saveConfig`, `clearLog`, and `clearTraces`. Events include
@@ -206,7 +214,8 @@ All front ends use the same files in the user's home directory:
 
 The directory is created automatically. Missing values are filled from
 `default_config.py` when the configuration loads, so older config files keep
-working as new settings are added.
+working as new settings are added. A commented sample is provided in
+`src/meshapp_config.example.yml` as a starting point.
 
 Common settings include:
 
@@ -221,6 +230,7 @@ Common settings include:
 | `General:UseEnterToSend` | `false` | Make `Enter` send instead of inserting a newline |
 | `General:EnableSounds` | `true` | Connection and message notification sounds |
 | `GUI:UseDarkStyle` | `false` | Dark theme |
+| `GUI:LogoUrl` | `/static/hcru_logo.png` | Web app logo beside the title; URL or path served by the web app, empty hides it |
 | `GUI:EnableFontScaling` | `false` | GUI font scaling |
 | `GUI:FontDpi` | `96` | GUI font DPI |
 | `GUI:WidgetScale` | `1.0` | GUI widget scale |

@@ -37,7 +37,7 @@ function handle(m) {
     case "trace": S.traces.unshift(m.result); S.traces.length = Math.min(S.traces.length, 100);
       if (ui.awaitingTrace) { ui.awaitingTrace = false; showTab("traces"); } else if (ui.tab !== "traces") { ui.unreadTraces++; renderNav(); } else renderTraces(); break;
     case "traces": S.traces = m.traces; renderTraces(); break;
-    case "config": S.config = m.config; applyTheme(); renderSettings(); renderConn(); break;
+    case "config": S.config = m.config; applyTheme(); applyLogo(); renderSettings(); renderConn(); break;
     case "status": S.status = m; renderStatus(); break;
     case "log": addLog(m); break;
     case "logclear": S.logs[m.which] = []; renderLog(); break;
@@ -81,10 +81,22 @@ function applyTheme() {
   const dark = S.config.UseDarkStyle !== undefined ? S.config.UseDarkStyle : matchMedia("(prefers-color-scheme: dark)").matches;
   document.documentElement.dataset.theme = dark ? "dark" : "light";
 }
+function applyLogo() {
+  const img = $("#logo"), url = (S.config.LogoUrl || "").trim();
+  if (img.dataset.url !== url) {
+    img.dataset.url = url;
+    img.dataset.failed = "";
+    const attempted = url;
+    img.onerror = () => { img.dataset.failed = attempted; if (img.dataset.url === attempted) img.hidden = true; };
+    if (url) { img.hidden = false; img.src = url; }
+    else { img.hidden = true; img.removeAttribute("src"); }
+  }
+  img.hidden = !url || img.dataset.failed === url;
+}
 function byteLen(s) { return new TextEncoder().encode(s).length; }
 
 /* ---------- rendering ---------- */
-function renderAll() { applyTheme(); renderNav(); renderConn(); renderLog(); renderSidebar(); renderChatTitle(); renderMessages();
+function renderAll() { applyTheme(); applyLogo(); renderNav(); renderConn(); renderLog(); renderSidebar(); renderChatTitle(); renderMessages();
   renderNodes(); renderTraces(); renderSettings(); renderStatus(); showTab(ui.tab); }
 
 function renderNav() {
@@ -285,7 +297,7 @@ function renderSettings() {
   const c = S.config;
   document.querySelectorAll("[data-cfg]").forEach(i => { i.checked = !!c[i.dataset.cfg]; });
   const set = (el, v) => { if (document.activeElement !== el) el.value = v; };
-  set($("#logDir"), c.LogDirectory || ""); set($("#tbKeyword"), c.AutoTapbackKeyword || "");
+  set($("#logDir"), c.LogDirectory || ""); set($("#tbKeyword"), c.AutoTapbackKeyword || ""); set($("#logoUrl"), c.LogoUrl || "");
   const sel = $("#tbChannel"); if (!sel.options.length) for (let i = 0; i < 8; i++) sel.append(h("option", {value: i}, i));
   sel.value = c.AutoTapbackChannel ?? 0; $("#cfgPath").textContent = c.ConfigPath || "";
 }
@@ -316,6 +328,7 @@ document.querySelectorAll("[data-cfg]").forEach(i => i.onchange = () => send({cm
 $("#tbChannel").onchange = e => send({cmd: "config", key: "AutoTapbackChannel", value: Number(e.target.value)});
 $("#tbKeyword").oninput = e => send({cmd: "config", key: "AutoTapbackKeyword", value: e.target.value});
 $("#logDir").onkeydown = e => { if (e.key === "Enter") send({cmd: "config", key: "LogDirectory", value: e.target.value}); };
+$("#logoUrl").onkeydown = e => { if (e.key === "Enter") send({cmd: "config", key: "LogoUrl", value: e.target.value}); };
 $("#btnTrace").onclick = () => { const v = $("#traceSel").value; if (v) { ui.awaitingTrace = false; send({cmd: "nodeAction", action: "trace", nodeId: Number(v)}); } };
 $("#btnTraceCancel").onclick = () => { if (S.conn.activeTraceRoute) send({cmd: "nodeAction", action: "cancel", nodeId: S.conn.activeTraceRoute}); };
 $("#btnTraceClear").onclick = () => send({cmd: "clearTraces"});

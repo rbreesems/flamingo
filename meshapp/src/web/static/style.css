@@ -6,7 +6,9 @@
 html,body{height:100%;margin:0}
 body{font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);display:flex;flex-direction:column}
 header{display:flex;align-items:center;gap:16px;padding:0 16px;background:var(--panel);border-bottom:1px solid var(--border);height:48px;flex:none}
-header h1{font-size:16px;margin:0;white-space:nowrap}
+header h1{display:flex;align-items:center;gap:8px;font-size:16px;margin:0;white-space:nowrap}
+header h1 img{width:32px;height:32px;object-fit:contain;flex:none}
+header h1 img[hidden]{display:none}
 nav{display:flex;gap:2px;height:100%}
 nav button{border:0;background:none;color:var(--muted);padding:0 14px;font:inherit;cursor:pointer;border-bottom:2px solid transparent;position:relative}
 nav button.active{color:var(--text);border-bottom-color:var(--accent)}

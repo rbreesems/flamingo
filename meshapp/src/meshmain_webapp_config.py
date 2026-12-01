@@ -65,4 +65,5 @@ CONFIG_KEYS = {
     "AutoTapbackChannel": ("General:AutoTapbackChannel", int),
     "LogDirectory": ("General:LogDirectory", str),
     "UseDarkStyle": ("GUI:UseDarkStyle", bool),
+    "LogoUrl": ("GUI:LogoUrl", str),
 }
