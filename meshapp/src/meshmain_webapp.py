@@ -8,6 +8,10 @@ the same time over a websocket.  utils.py / default_config.py are reused
 unchanged, so config (~/.flamingo_meshapp/) and the node database are shared
 with the GUI and terminal versions.  PySide6 and Textual are NOT needed.
 
+The browser front end lives in web/ (index.html plus static/app.js and
+static/style.css); tunables and deployment defaults live in
+meshmain_webapp_config.py.
+
     pip install aiohttp meshtastic pypubsub emoji pyserial pyyaml deepdiff
     python meshmain_webapp.py                 # then open http://127.0.0.1:8080
     python meshmain_webapp.py --open          # ... and open the browser for you
@@ -65,9 +69,14 @@ except ImportError as _e:  # pragma: no cover
 from utils import (MeshAppContext, convertNodeId, isBroadcastId, filterColorCode, listSerialPorts,
                    getTemporaryFilename, getNodeLongShortNames, logNodeMessage, outputLogMessage,
                    outputStackTrace, outputStatusMessageMainWindow)
-
-BuildNumber = "2.2-web"
-MAX_MESSAGE_BYTES = 200
+from meshmain_webapp_config import (BuildNumber, MAX_MESSAGE_BYTES, DEFAULT_HOST, DEFAULT_PORT,
+                                    INDEX_FILE, STATIC_DIR, WS_HEARTBEAT_SECONDS, LOG_BUFFER_LINES,
+                                    IDLE_TICK_SECONDS, NODE_UPDATE_TICK_SECONDS, PORT_SCAN_TICK_SECONDS,
+                                    ORPHAN_ACK_LIMIT, ORPHAN_ACK_TRIM, AUTO_CONNECT_RETRY_SECONDS,
+                                    BROWSER_OPEN_DELAY_SECONDS,
+                                    TRACE_RESULT_LIMIT, TRACE_TIMEOUT_MAX, TRACE_TIMEOUT_PER_NODE,
+                                    TRACE_HOP_LIMIT_MAX, AUTO_TAPBACK_EMOJI, AUTO_TAPBACK_CHANNEL_COUNT,
+                                    CONFIG_KEYS)
 
 
 # ----------------------------------------------------------------------------
@@ -285,8 +294,8 @@ class MeshWebApp(object):
         self.systemDefaultColorName = "white"   # used by utils.statusMessageCommon
         self.statusbar = StatusBarAdapter(self)
         self.lastStatus = {"text": "", "error": False}
-        self.sysLog = collections.deque(maxlen=1000)
-        self.devLog = collections.deque(maxlen=1000)
+        self.sysLog = collections.deque(maxlen=LOG_BUFFER_LINES)
+        self.devLog = collections.deque(maxlen=LOG_BUFFER_LINES)
         self.serialPorts = None
         self.activeTraceRoute = None   # always None: utils.py must not parse replies, we capture them ourselves
         self.pendingTrace = None       # {'token', 'node', 'packetId', 'timer'} while waiting for a reply
@@ -298,7 +307,7 @@ class MeshWebApp(object):
         self.scanInProgress = False
         self.nextAutoConnectTime = 0
         self.nodesDirty = True
-        self.autoTapbackMessage = emoji.emojize(':thumbs_up:')
+        self.autoTapbackMessage = emoji.emojize(AUTO_TAPBACK_EMOJI)
         self.pages = {}
         self.waitingForAck = {}
         self.orphanAcks = {}
@@ -443,7 +452,7 @@ class MeshWebApp(object):
     async def idleTask(self):
         """Orphan acks: an ack may arrive before we are ready to handle it."""
         while True:
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(IDLE_TICK_SECONDS)
             try:
                 if self.orphanAcks and self.waitingForAck:
                     found = None
@@ -454,22 +463,22 @@ class MeshWebApp(object):
                             break
                     if found:
                         self.orphanAcks.pop(found)
-                if len(self.orphanAcks) > 500:
-                    for key in list(self.orphanAcks)[:250]:
+                if len(self.orphanAcks) > ORPHAN_ACK_LIMIT:
+                    for key in list(self.orphanAcks)[:ORPHAN_ACK_TRIM]:
                         self.orphanAcks.pop(key, None)
             except Exception as e:
                 outputLogMessage(f"ERROR: idle task error {e}", level=logging.ERROR)
 
     async def nodesTask(self):
         while True:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(NODE_UPDATE_TICK_SECONDS)
             if self.nodesDirty and self.clients:
                 self.nodesDirty = False
                 self.emit({"t": "nodes", "nodes": self.nodesJson()})
 
     async def portScanTask(self):
         while True:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(PORT_SCAN_TICK_SECONDS)
             if MeshAppContext.isMeshConnected or self.connecting:
                 continue
             try:
@@ -534,7 +543,7 @@ class MeshWebApp(object):
 
     def _connectFailed(self, comPort, error, debugStream):
         self.connecting = False
-        self.nextAutoConnectTime = time.time() + 5   # don't hammer a failing port
+        self.nextAutoConnectTime = time.time() + AUTO_CONNECT_RETRY_SECONDS   # don't hammer a failing port
         if debugStream is not None:
             try:
                 debugStream.close()
@@ -620,7 +629,7 @@ class MeshWebApp(object):
                   "nodeId": node.id, "nodeName": node.getDisplayName(), "forward": forward,
                   "backward": backward, "error": error}
         self.traceResults.insert(0, result)
-        del self.traceResults[100:]
+        del self.traceResults[TRACE_RESULT_LIMIT:]
         self.emit({"t": "trace", "result": result})
 
     # ---------------------------------------------------------------- trace route
@@ -639,8 +648,6 @@ class MeshWebApp(object):
                 iface.responseHandlers.pop(pending["packetId"], None)
         return pending
 
-    TRACE_TIMEOUT_MAX = 60   # seconds
-
     def startTraceRoute(self, node):
         """
         Same request meshtastic's sendTraceRoute() sends, but without its blocking wait and print():
@@ -649,7 +656,7 @@ class MeshWebApp(object):
         """
         iface = self.serialInterface
         # utils asks for 18, but the protocol maximum is 7 hops
-        hopLimit = min(MeshAppContext.getMaxHopLimitForTraceRoute(), 7)
+        hopLimit = min(MeshAppContext.getMaxHopLimitForTraceRoute(), TRACE_HOP_LIMIT_MAX)
         self.traceToken += 1
         token = self.traceToken
 
@@ -662,10 +669,11 @@ class MeshWebApp(object):
         except Exception as e:
             self.traceFailed(node, e)
             return
-        # meshtastic's own wait is 20 s per known node (up to hop limit + 1 nodes), which comes to
-        # minutes on a real mesh; a reply that is going to arrive does so well within a minute.
+        # meshtastic's own wait is TRACE_TIMEOUT_PER_NODE seconds per known node (up to hop limit + 1
+        # nodes), which comes to minutes on a real mesh; a reply that is going to arrive does so well
+        # within TRACE_TIMEOUT_MAX seconds.
         nodesFactor = (len(iface.nodes) - 1) if getattr(iface, "nodes", None) else (hopLimit + 1)
-        timeout = min(20 * max(1, min(nodesFactor, hopLimit + 1)), self.TRACE_TIMEOUT_MAX)
+        timeout = min(TRACE_TIMEOUT_PER_NODE * max(1, min(nodesFactor, hopLimit + 1)), TRACE_TIMEOUT_MAX)
         self.pendingTrace = {"token": token, "node": node, "packetId": packet.id, "started": time.monotonic(),
                              "timeout": timeout, "timer": self.loop.call_later(timeout, self.traceTimeout, token)}
         outputLogMessage(f"Trace route request {packet.id} sent to {node.longName} (hop limit {hopLimit}), "
@@ -1001,24 +1009,17 @@ class MeshWebApp(object):
             threading.Thread(target=self.doRequestTelemetry, args=[node], daemon=True).start()
 
     # ------------------------------------------------------------------ settings
-    CONFIG_KEYS = {"AutoConnect": ("General:AutoConnect", bool), "UseEnterToSend": ("General:UseEnterToSend", bool),
-                   "EnableSounds": ("General:EnableSounds", bool),
-                   "EnableDeviceLogEcho": ("General:EnableDeviceLogEcho", bool),
-                   "AutoTapback": ("General:AutoTapback", bool), "AutoTapbackKeyword": ("General:AutoTapbackKeyword", str),
-                   "AutoTapbackChannel": ("General:AutoTapbackChannel", int), "LogDirectory": ("General:LogDirectory", str),
-                   "UseDarkStyle": ("GUI:UseDarkStyle", bool)}
-
     def setConfig(self, key, value):
-        if key not in self.CONFIG_KEYS:
+        if key not in CONFIG_KEYS:
             return
-        option, kind = self.CONFIG_KEYS[key]
+        option, kind = CONFIG_KEYS[key]
         try:
             value = kind(value)
         except (TypeError, ValueError):
             return
         if key == "AutoTapbackKeyword" and not value:
             return   # an empty keyword is not saved (same as the GUI)
-        if key == "AutoTapbackChannel" and value not in range(8):
+        if key == "AutoTapbackChannel" and value not in range(AUTO_TAPBACK_CHANNEL_COUNT):
             return
         if key == "LogDirectory":
             value = value.strip()
@@ -1132,6 +1133,8 @@ def emojiCatalog():
 
 def makeApp(core, token):
     cache = {}
+    with open(INDEX_FILE, encoding="utf-8") as f:
+        indexHtml = f.read()
 
     def authorised(request):
         if not token:
@@ -1141,7 +1144,7 @@ def makeApp(core, token):
     async def index(request):
         if not authorised(request):
             return web.Response(status=401, text="Unauthorised: open the page with ?token=...")
-        resp = web.Response(text=INDEX_HTML, content_type="text/html")
+        resp = web.Response(text=indexHtml, content_type="text/html")
         if token:
             resp.set_cookie("meshapp_token", token, httponly=True, samesite="Strict")
         return resp
@@ -1159,7 +1162,7 @@ def makeApp(core, token):
         origin = request.headers.get("Origin")
         if origin and urlparse(origin).netloc != request.host:
             raise web.HTTPForbidden(text="cross-origin websocket refused")
-        ws = web.WebSocketResponse(heartbeat=20)
+        ws = web.WebSocketResponse(heartbeat=WS_HEARTBEAT_SECONDS)
         await ws.prepare(request)
         core.clients.add(ws)
         await ws.send_str(json.dumps(core.snapshot(), default=str))
@@ -1186,6 +1189,7 @@ def makeApp(core, token):
 
     app = web.Application()
     app.add_routes([web.get("/", index), web.get("/ws", websocket), web.get("/api/emojis", emojis)])
+    app.router.add_static("/static/", STATIC_DIR)
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
     return app
@@ -1193,8 +1197,8 @@ def makeApp(core, token):
 
 def main():
     parser = argparse.ArgumentParser(description="Flamingo MeshApp in your browser")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--host", default=DEFAULT_HOST)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--token", default=None, help="require this token to open the page")
     parser.add_argument("--open", action="store_true", help="open the page in your browser")
     args = parser.parse_args()
@@ -1213,545 +1217,9 @@ def main():
         url += f"?token={args.token}"
     print(f"MeshApp web UI: {url}")
     if args.open:
-        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+        threading.Timer(BROWSER_OPEN_DELAY_SECONDS, lambda: webbrowser.open(url)).start()
     web.run_app(makeApp(core, args.token), host=args.host, port=args.port, print=None)
 
-
-# ----------------------------------------------------------------------------
-# the single page front end
-# ----------------------------------------------------------------------------
-
-INDEX_HTML = r"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Flamingo MeshApp</title>
-<style>
-:root{--bg:#f4f5f7;--panel:#fff;--text:#1d2129;--muted:#6b7280;--border:#d9dde3;--accent:#2563eb;--accent-text:#fff;
---ok:#15803d;--err:#dc2626;--warn:#b45309;--sel:#dbeafe;--hover:#eef1f5;--out:#1d4ed8}
-[data-theme=dark]{--bg:#12151a;--panel:#1b1f27;--text:#e5e7eb;--muted:#9aa3b2;--border:#2e3440;--accent:#60a5fa;--accent-text:#0b1220;
---ok:#4ade80;--err:#f87171;--warn:#fbbf24;--sel:#1e3a5f;--hover:#252b36;--out:#67e8f9}
-*{box-sizing:border-box}
-html,body{height:100%;margin:0}
-body{font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);display:flex;flex-direction:column}
-header{display:flex;align-items:center;gap:16px;padding:0 16px;background:var(--panel);border-bottom:1px solid var(--border);height:48px;flex:none}
-header h1{font-size:16px;margin:0;white-space:nowrap}
-nav{display:flex;gap:2px;height:100%}
-nav button{border:0;background:none;color:var(--muted);padding:0 14px;font:inherit;cursor:pointer;border-bottom:2px solid transparent;position:relative}
-nav button.active{color:var(--text);border-bottom-color:var(--accent)}
-nav .badge{margin-left:6px}
-.pill{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);white-space:nowrap}
-.dot{width:10px;height:10px;border-radius:50%;background:var(--err)}
-.dot.on{background:var(--ok)}.dot.busy{background:var(--warn)}
-#banner{display:none;background:var(--err);color:#fff;padding:6px 16px;text-align:center;flex:none}
-main{flex:1;min-height:0;display:flex}
-section{display:none;flex:1;min-width:0;flex-direction:column}
-section.active{display:flex}
-button,select,input,textarea{font:inherit;color:var(--text)}
-button.btn{background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:5px 12px;cursor:pointer}
-button.btn:hover:not(:disabled){background:var(--hover)}
-button.btn.primary{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
-button:disabled{opacity:.5;cursor:default}
-input[type=text],select,textarea{background:var(--panel);border:1px solid var(--border);border-radius:6px;padding:5px 8px}
-.toolbar{display:flex;align-items:center;gap:10px;padding:10px 16px;flex-wrap:wrap;background:var(--panel);border-bottom:1px solid var(--border)}
-.toolbar label{display:flex;align-items:center;gap:6px}
-.spacer{flex:1}
-.badge{background:var(--accent);color:var(--accent-text);border-radius:9px;padding:0 6px;font-size:11px;font-weight:600}
-/* home */
-.tabs{display:flex;gap:2px;padding:0 16px;border-bottom:1px solid var(--border);background:var(--panel)}
-.tabs button{border:0;background:none;padding:8px 14px;cursor:pointer;color:var(--muted);border-bottom:2px solid transparent;font:inherit}
-.tabs button.active{color:var(--text);border-bottom-color:var(--accent)}
-.log{flex:1;min-height:0;overflow:auto;margin:0;padding:10px 16px;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-word;background:var(--panel)}
-.log .error{color:var(--err);font-weight:600}.log .warn{color:var(--warn);font-weight:600}
-/* messages */
-#msgLayout{flex:1;min-height:0;display:flex}
-#sidebar{width:230px;flex:none;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;overflow:auto}
-#sidebar h3{margin:14px 14px 4px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
-.conv{display:flex;align-items:center;justify-content:space-between;padding:7px 14px;cursor:pointer;gap:8px}
-.conv span.n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.conv:hover{background:var(--hover)}.conv.active{background:var(--sel)}
-#newdm{margin-top:auto;padding:12px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:6px}
-#chat{flex:1;min-width:0;display:flex;flex-direction:column}
-#chatTitle{padding:10px 16px;font-weight:600;border-bottom:1px solid var(--border);background:var(--panel)}
-#msgs{flex:1;min-height:0;overflow:auto;padding:8px 0}
-.msg{display:flex;gap:10px;padding:3px 16px;cursor:pointer;align-items:baseline}
-.msg:hover{background:var(--hover)}.msg.sel{background:var(--sel)}
-.msg.reply{border-left:3px solid var(--border);padding-left:12px}
-.msg .st{width:78px;flex:none;font-size:11px;text-align:right;color:var(--muted)}
-.msg .st.ok{color:var(--ok)}.msg .st.error{color:var(--err)}.msg .st.wait{color:var(--warn)}
-.msg .time{font-size:11px;color:var(--muted);flex:none}
-.msg .who{font-weight:600;white-space:nowrap}
-.msg .txt{white-space:pre-wrap;word-break:break-word;min-width:0}
-#composer{border-top:1px solid var(--border);background:var(--panel);padding:10px 16px;display:flex;flex-direction:column;gap:8px;position:relative}
-#replybar{display:none;align-items:center;gap:8px;background:var(--sel);border-radius:6px;padding:4px 10px;font-size:13px}
-#replybar span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#replybar button{border:0;background:none;cursor:pointer;font-size:16px;color:var(--muted)}
-#msgInput{width:100%;resize:none;height:64px}
-#composer .row{display:flex;gap:8px;align-items:center}
-#count{font-size:12px;color:var(--muted)}#count.over{color:var(--err);font-weight:600}
-#picker{display:none;position:absolute;bottom:100%;left:16px;width:340px;max-width:calc(100% - 32px);background:var(--panel);border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);padding:8px;z-index:5}
-#picker input{width:100%;margin-bottom:6px}
-#pickerGrid{display:grid;grid-template-columns:repeat(8,1fr);gap:2px;max-height:210px;overflow:auto}
-#pickerGrid button{border:0;background:none;font-size:20px;padding:3px;cursor:pointer;border-radius:4px}
-#pickerGrid button:hover{background:var(--hover)}
-#pickerTitle{font-size:12px;color:var(--muted);margin-bottom:4px}
-/* nodes */
-#nodeList{flex:1;min-height:0;overflow:auto;padding:8px 16px 16px}
-details{margin-left:18px}
-#nodeList>details{margin-left:0;background:var(--panel);border:1px solid var(--border);border-radius:6px;margin-bottom:6px;padding:4px 10px}
-summary{cursor:pointer;padding:3px 0;display:flex;align-items:center;gap:8px}
-summary::before{content:"\25B8";color:var(--muted);width:1em}
-details[open]>summary::before{content:"\25BE"}
-summary .acts{margin-left:auto;display:flex;gap:6px}
-summary .acts button{padding:1px 8px;font-size:12px}
-.leaf{margin-left:36px;padding:1px 0;color:var(--muted);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
-.local{font-size:11px;color:var(--accent)}
-/* trace routes */
-#traceList{flex:1;min-height:0;overflow:auto;padding:12px 16px;display:flex;flex-direction:column;gap:12px}
-.trace{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px 14px}
-.trace h4{margin:0 0 8px;display:flex;gap:10px;align-items:baseline}.trace h4 .time{font-weight:400;color:var(--muted);font-size:12px}
-.trace .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-@media (max-width:700px){.trace .cols{grid-template-columns:1fr}}
-.trace .col b{display:block;margin-bottom:4px}
-.hop{padding:2px 0 2px 12px;border-left:2px solid var(--accent);margin-left:4px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
-.hop+.hop::before{content:"\2193";display:block;margin-left:-14px;color:var(--muted)}
-.trace .err{color:var(--err)}
-.empty{color:var(--muted);text-align:center;margin-top:30px}
-/* settings */
-#settingsBody{padding:16px;display:flex;flex-direction:column;gap:14px;max-width:720px;overflow:auto}
-fieldset{border:1px solid var(--border);border-radius:8px;background:var(--panel);display:flex;flex-direction:column;gap:10px;padding:12px 16px}
-fieldset legend{padding:0 6px;color:var(--muted);font-size:12px}
-fieldset label{display:flex;align-items:center;gap:8px}
-.hint{color:var(--muted);font-size:12px}
-#status{flex:none;padding:5px 16px;border-top:1px solid var(--border);background:var(--panel);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:28px}
-#status.error{color:var(--err);font-weight:600}
-@media (max-width:700px){#sidebar{width:130px}.msg .time{display:none}.msg .st{width:56px}}
-</style>
-</head>
-<body>
-<header>
-  <h1>Flamingo MeshApp</h1>
-  <nav id="nav"></nav>
-  <div class="pill"><span class="dot" id="dot"></span><span id="pillText">connecting to server...</span></div>
-</header>
-<div id="banner">Lost contact with the MeshApp server - retrying...</div>
-<main>
-  <section id="tab-home">
-    <div class="toolbar">
-      <button class="btn" id="btnClear" title="Clears currently exposed log window">Clear</button>
-      <button class="btn primary" id="btnConnect" title="Connect to currently selected COM port. Only enabled if autoconnect is turned off.">Connect</button>
-      <select id="portSel" title="Detected COM Ports"></select>
-      <button class="btn" id="btnClose" title="Close the connected interface.">Close Interface</button>
-    </div>
-    <div class="tabs" id="logTabs"></div>
-    <pre class="log" id="logView"></pre>
-  </section>
-  <section id="tab-messages">
-    <div id="msgLayout">
-      <div id="sidebar">
-        <h3>Channels</h3><div id="chList"></div>
-        <h3>Direct messages</h3><div id="dmList"></div>
-        <div id="newdm">
-          <select id="dmSel" title="Node choice"></select>
-          <button class="btn" id="btnAddDm" title="Add DM tab for selected node if one is not already available">Add DM</button>
-        </div>
-      </div>
-      <div id="chat">
-        <div id="chatTitle"></div>
-        <div id="msgs"></div>
-        <div id="composer">
-          <div id="picker"><div id="pickerTitle"></div><input type="text" id="pickerSearch" placeholder="search emoji: thumbs, heart, smile ..."><div id="pickerGrid"></div></div>
-          <div id="replybar"><span id="replyText"></span><button id="replyCancel" title="Cancel reply (Esc)">&times;</button></div>
-          <textarea id="msgInput" placeholder="Message..."></textarea>
-          <div class="row">
-            <button class="btn primary" id="btnSend" title="Send message to the open conversation. If a message is selected, it will be a reply.">Send</button>
-            <button class="btn" id="btnClearMsg" title="Clear send message">Clear</button>
-            <button class="btn" id="btnEmoji" title="Add an emoji to the send message">&#128512; Emoji</button>
-            <button class="btn" id="btnTapback" title="Tapback - sends a single emoji to the open conversation. If a message is selected, then it will be a reply.">&#128077; Tapback</button>
-            <span class="spacer"></span><span id="count">0/200</span>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-  <section id="tab-nodes">
-    <div class="toolbar">
-      <button class="btn" id="btnOpen">Open One Level</button>
-      <button class="btn" id="btnCloseAll">Close All</button>
-      <label>Filter <input type="text" id="nodeFilter" title="Filter node long names by regular expression" placeholder="regex"></label>
-      <label>Sort By <select id="nodeSort"><option>shortName</option><option>longName</option><option>lastUpdate</option><option>batteryLevel</option><option>hops</option></select></label>
-      <label title="Hide nodes that have not been contacted in the last 24 hours"><input type="checkbox" id="hideOld"> Hide old nodes</label>
-    </div>
-    <div id="nodeList"></div>
-  </section>
-  <section id="tab-traces">
-    <div class="toolbar">
-      <label>Node <select id="traceSel" title="Node to trace a route to"></select></label>
-      <button class="btn primary" id="btnTrace" title="Send a trace route request to the selected node">Trace Route</button>
-      <button class="btn" id="btnTraceCancel" title="Stop waiting for the active trace route">Cancel Active Trace</button>
-      <span id="traceWait" class="hint"></span>
-      <span class="spacer"></span>
-      <button class="btn" id="btnTraceClear">Clear results</button>
-    </div>
-    <div id="traceList"></div>
-  </section>
-  <section id="tab-settings">
-    <div id="settingsBody">
-      <fieldset><legend>General</legend>
-        <label title="Autoconnect if only one serial port is detected"><input type="checkbox" data-cfg="AutoConnect"> Autoconnect to serial port</label>
-        <label title="Enable echo of device debug output to the Device Log - warning - adversely affects performance!"><input type="checkbox" data-cfg="EnableDeviceLogEcho"> Enable Device Log Echo</label>
-        <label title="If checked, ENTER sends the message (Shift+Enter adds a new line). Otherwise Ctrl+Enter sends."><input type="checkbox" data-cfg="UseEnterToSend"> Enable ENTER to Send Message</label>
-        <label title="If checked, a short sound plays on new messages and connection changes."><input type="checkbox" data-cfg="EnableSounds"> Enable sound notifications</label>
-        <label>Log directory <input type="text" id="logDir" size="40" placeholder="empty = system temp (on the server)"></label>
-        <span class="hint">Log directory is on the machine running the server and takes effect on restart. Press Enter to save.</span>
-      </fieldset>
-      <fieldset><legend>Auto response</legend>
-        <label title="Enable channel monitoring for auto response"><input type="checkbox" data-cfg="AutoTapback"> Enable Auto Response</label>
-        <label>Channel <select id="tbChannel" title="Channel to monitor for auto response"></select></label>
-        <label>Keyword <input type="text" id="tbKeyword" title="Keyword (not case sensitive) that triggers auto response, must be first word in message."></label>
-      </fieldset>
-      <fieldset><legend>Display</legend>
-        <label title="Dark or light colour theme"><input type="checkbox" data-cfg="UseDarkStyle"> Use Dark Style</label>
-      </fieldset>
-      <div><button class="btn primary" id="btnSaveCfg">Save Config</button> <span class="hint" id="cfgPath"></span></div>
-    </div>
-  </section>
-</main>
-<div id="status"></div>
-<script>
-"use strict";
-const $ = s => document.querySelector(s);
-function h(tag, attrs, ...kids) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (k === "class") e.className = v;
-    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-    else if (v === true) e.setAttribute(k, "");
-    else if (v !== false && v != null) e.setAttribute(k, v);
-  }
-  for (const c of kids.flat(Infinity)) { if (c == null || c === false) continue; e.append(c.nodeType ? c : document.createTextNode(c)); }
-  return e;
-}
-const S = {conn: {ports: []}, traces: [], pages: new Map(), nodes: [], config: {}, logs: {sys: [], dev: []}, status: {text: "", error: false}, build: ""};
-const ui = {tab: "home", logTab: "sys", page: "ch0", sel: {}, unread: {}, port: null, openKeys: new Set(), pickerMode: null, emojis: null, unreadTraces: 0, awaitingTrace: false};
-let ws = null, retry = 500, sawSnapshot = false;
-const MAX = 200;
-
-/* ---------- websocket ---------- */
-function connectWs() {
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  ws = new WebSocket(`${proto}://${location.host}/ws${location.search}`);
-  ws.onopen = () => { retry = 500; $("#banner").style.display = "none"; };
-  ws.onclose = () => { $("#banner").style.display = "block"; setTimeout(connectWs, retry); retry = Math.min(retry * 2, 8000); };
-  ws.onmessage = ev => handle(JSON.parse(ev.data));
-}
-function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
-
-function handle(m) {
-  switch (m.t) {
-    case "snapshot":
-      S.build = m.build; setConn(m.conn); S.nodes = m.nodes; S.config = m.config; S.status = m.status;
-      S.logs = m.logs; S.traces = m.traces || []; S.pages = new Map(m.pages.map(p => [p.key, p]));
-      if (!S.pages.has(ui.page)) ui.page = "ch0";
-      sawSnapshot = true; renderAll(); break;
-    case "conn": setConn(m); renderConn(); renderSidebar(); renderNodes(); renderTraces(); break;
-    case "trace": S.traces.unshift(m.result); S.traces.length = Math.min(S.traces.length, 100);
-      if (ui.awaitingTrace) { ui.awaitingTrace = false; showTab("traces"); } else if (ui.tab !== "traces") { ui.unreadTraces++; renderNav(); } else renderTraces(); break;
-    case "traces": S.traces = m.traces; renderTraces(); break;
-    case "config": S.config = m.config; applyTheme(); renderSettings(); renderConn(); break;
-    case "status": S.status = m; renderStatus(); break;
-    case "log": addLog(m); break;
-    case "logclear": S.logs[m.which] = []; renderLog(); break;
-    case "nodes": S.nodes = m.nodes; renderNodes(); renderSidebar(); renderTraces(); break;
-    case "page": S.pages.set(m.page.key, m.page); if (m.page.key === ui.page) renderMessages(); renderSidebar(); break;
-    case "pagename": { const p = S.pages.get(m.key); if (p) { p.name = m.name; renderSidebar(); renderChatTitle(); } break; }
-    case "msg": addMsg(m.page, m.msg); break;
-    case "msgstatus": { const p = S.pages.get(m.page); const x = p && p.messages.find(q => q.id === m.id);
-      if (x) { x.status = m.status; x.statusColor = m.color; if (m.page === ui.page) renderMessages(); } break; }
-    case "openpage": S.pages.has(m.key) ? openPage(m.key, true) : setTimeout(() => openPage(m.key, true), 150); break;
-    case "sent": if (m.ok) { ui.sel[m.page] = null; renderReplyBar(); } break;
-    case "sound": beep(m.kind); break;
-  }
-}
-
-/* ---------- helpers ---------- */
-function setConn(c) { S.conn = c; ui.traceT0 = c.trace ? Date.now() - c.trace.elapsed * 1000 : null; }
-function traceWaitText() {
-  const c = S.conn; if (!c.activeTraceRoute) return "";
-  const an = S.nodes.find(n => n.id === c.activeTraceRoute), name = an ? an.displayName : c.activeTraceRoute;
-  const secs = c.trace && ui.traceT0 ? Math.min(Math.round((Date.now() - ui.traceT0) / 1000), c.trace.timeout) : 0;
-  return `Waiting for trace route reply from ${name} ... ${secs}s of ${c.trace ? c.trace.timeout : "?"}s`;
-}
-setInterval(() => { if (ui.tab === "traces" && S.conn.activeTraceRoute) $("#traceWait").textContent = traceWaitText(); }, 1000);
-function fmtTime(ts) { const d = new Date(ts * 1000); return d.toTimeString().slice(0, 5); }
-function colorFor(m) {
-  if (m.type === "out") return "var(--out)";
-  let x = 0; const s = String(m.nodeId); for (let i = 0; i < s.length; i++) x = (x * 31 + s.charCodeAt(i)) >>> 0;
-  const dark = document.documentElement.dataset.theme === "dark";
-  return `hsl(${(x * 47) % 360} 55% ${dark ? 70 : 34}%)`;
-}
-let actx = null;
-function beep(kind) {
-  if (!S.config.EnableSounds) return;
-  const seq = {message: [880], connect: [660, 880], disconnect: [880, 660]}[kind] || [880];
-  try { actx = actx || new AudioContext(); let t = actx.currentTime;
-    for (const f of seq) { const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = f; g.gain.value = 0.05;
-      o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + 0.12); t += 0.14; } } catch (e) {}
-}
-function applyTheme() {
-  const dark = S.config.UseDarkStyle !== undefined ? S.config.UseDarkStyle : matchMedia("(prefers-color-scheme: dark)").matches;
-  document.documentElement.dataset.theme = dark ? "dark" : "light";
-}
-function byteLen(s) { return new TextEncoder().encode(s).length; }
-
-/* ---------- rendering ---------- */
-function renderAll() { applyTheme(); renderNav(); renderConn(); renderLog(); renderSidebar(); renderChatTitle(); renderMessages();
-  renderNodes(); renderTraces(); renderSettings(); renderStatus(); showTab(ui.tab); }
-
-function renderNav() {
-  const nav = $("#nav"); nav.replaceChildren();
-  for (const [id, label] of [["home", "Home"], ["messages", "Messages"], ["nodes", "Nodes"], ["traces", "Trace Routes"], ["settings", "Settings"]]) {
-    const unread = id === "messages" ? Object.values(ui.unread).reduce((a, b) => a + b, 0) : id === "traces" ? ui.unreadTraces : 0;
-    nav.append(h("button", {class: ui.tab === id ? "active" : "", onclick: () => showTab(id)}, label,
-      unread ? h("span", {class: "badge"}, unread) : null));
-  }
-  const total = Object.values(ui.unread).reduce((a, b) => a + b, 0);
-  document.title = (total ? `(${total}) ` : "") + "Flamingo MeshApp";
-}
-function showTab(id) {
-  ui.tab = id;
-  document.querySelectorAll("main > section").forEach(s => s.classList.toggle("active", s.id === "tab-" + id));
-  if (id === "messages") { ui.unread[ui.page] = 0; renderSidebar(); renderMessages(true); $("#msgInput").focus(); }
-  if (id === "nodes") renderNodes();
-  if (id === "traces") { ui.unreadTraces = 0; renderTraces(); }
-  renderNav();
-}
-
-function renderConn() {
-  const c = S.conn;
-  $("#dot").className = "dot" + (c.connected ? " on" : c.connecting ? " busy" : "");
-  $("#pillText").textContent = c.connected ? `Connected: ${c.localName || ""}` : c.connecting ? "Connecting..." : "Not connected";
-  const sel = $("#portSel"), ports = c.ports || [];
-  if (JSON.stringify([...sel.options].map(o => o.value)) !== JSON.stringify(ports)) {
-    sel.replaceChildren(...ports.map(p => h("option", {value: p}, p)));
-    if (ui.port && ports.includes(ui.port)) sel.value = ui.port; else ui.port = sel.value || null;
-  }
-  sel.disabled = c.connected || c.connecting;
-  $("#btnConnect").disabled = c.connected || c.connecting || c.hasInterface || !!S.config.AutoConnect || !ports.length;
-  $("#btnClose").disabled = !(c.connected || c.hasInterface);
-  $("#btnSend").disabled = !c.connected;
-}
-
-function renderStatus() { const s = $("#status"); s.textContent = S.status.text || ""; s.className = S.status.error ? "error" : ""; }
-
-function addLog(m) { const arr = S.logs[m.which]; arr.push({text: m.text, level: m.level}); if (arr.length > 1000) arr.shift();
-  if (m.which === ui.logTab) { const v = $("#logView"); const stick = v.scrollHeight - v.scrollTop - v.clientHeight < 40;
-    v.append(h("div", {class: m.level}, m.text)); if (stick) v.scrollTop = v.scrollHeight; } }
-function renderLog() {
-  const tabs = $("#logTabs"); tabs.replaceChildren(
-    ...[["sys", "System Log"], ["dev", "Device Log"]].map(([k, l]) =>
-      h("button", {class: ui.logTab === k ? "active" : "", onclick: () => { ui.logTab = k; renderLog(); }}, l)));
-  const v = $("#logView"); v.replaceChildren(...S.logs[ui.logTab].map(e => h("div", {class: e.level}, e.text))); v.scrollTop = v.scrollHeight;
-}
-
-function renderSidebar() {
-  const mk = p => h("div", {class: "conv" + (p.key === ui.page ? " active" : ""), onclick: () => openPage(p.key)},
-    h("span", {class: "n"}, p.name), ui.unread[p.key] ? h("span", {class: "badge"}, ui.unread[p.key]) : null);
-  const pages = [...S.pages.values()];
-  $("#chList").replaceChildren(...pages.filter(p => p.kind === "channel").map(mk));
-  $("#dmList").replaceChildren(...pages.filter(p => p.kind === "dm").map(mk));
-  const have = new Set(pages.filter(p => p.kind === "dm").map(p => p.nodeId));
-  const cands = S.nodes.filter(n => !n.isLocal && n.longName && !have.has(n.id)).sort((a, b) => a.longName < b.longName ? -1 : 1);
-  const sel = $("#dmSel"), prev = sel.value;
-  const sig = JSON.stringify(cands.map(n => n.id));
-  if (sel.dataset.sig !== sig) { sel.dataset.sig = sig;
-    sel.replaceChildren(h("option", {value: ""}, cands.length ? "Select node..." : "No nodes"), ...cands.map(n => h("option", {value: n.id}, n.longName)));
-    sel.value = cands.some(n => String(n.id) === prev) ? prev : ""; }
-  renderNav();
-}
-function openPage(key, switchTab) {
-  if (!S.pages.has(key)) return;
-  ui.page = key; ui.unread[key] = 0;
-  if (switchTab) showTab("messages");
-  renderSidebar(); renderChatTitle(); renderMessages(true); renderReplyBar();
-}
-function renderChatTitle() { const p = S.pages.get(ui.page); $("#chatTitle").textContent = p ? (p.kind === "dm" ? "Direct message: " : "Channel: ") + p.name : ""; }
-
-function addMsg(key, msg) {
-  const p = S.pages.get(key); if (!p) return;
-  p.messages.push(msg);
-  const watching = key === ui.page && ui.tab === "messages" && !document.hidden;
-  if (key === ui.page) renderMessages();
-  if (msg.type === "in" && !watching) { ui.unread[key] = (ui.unread[key] || 0) + 1; renderSidebar(); }
-}
-function renderMessages(forceBottom) {
-  const box = $("#msgs"), page = S.pages.get(ui.page);
-  const stick = forceBottom || box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-  box.replaceChildren(); if (!page) return;
-  const ids = new Set(page.messages.map(m => m.id)), kids = new Map(), roots = [];
-  for (const m of page.messages) { if (m.parent != null && ids.has(m.parent)) { if (!kids.has(m.parent)) kids.set(m.parent, []); kids.get(m.parent).push(m); } else roots.push(m); }
-  const walk = (m, d) => { box.append(msgRow(m, d)); (kids.get(m.id) || []).forEach(c => walk(c, d + 1)); };
-  roots.forEach(m => walk(m, 0));
-  if (stick) box.scrollTop = box.scrollHeight;
-}
-function msgRow(m, depth) {
-  return h("div", {class: "msg" + (ui.sel[ui.page] === m.id ? " sel" : "") + (depth ? " reply" : ""), style: `margin-left:${depth * 24}px`, onclick: () => toggleSel(m.id)},
-    h("span", {class: "st " + (m.statusColor || "")}, m.status || ""), h("span", {class: "time"}, fmtTime(m.ts)),
-    h("span", {class: "who", style: `color:${colorFor(m)}`}, `${m.short}/${m.long}:`), h("span", {class: "txt"}, m.text));
-}
-function toggleSel(id) { ui.sel[ui.page] = ui.sel[ui.page] === id ? null : id; renderMessages(); renderReplyBar(); }
-function renderReplyBar() {
-  const p = S.pages.get(ui.page), id = ui.sel[ui.page], m = p && p.messages.find(x => x.id === id);
-  $("#replybar").style.display = m ? "flex" : "none";
-  if (m) $("#replyText").textContent = `Replying to ${m.short}/${m.long}: ${m.text}`;
-}
-
-/* ---------- composer ---------- */
-function sendCurrent(text, keep) {
-  text = text === undefined ? $("#msgInput").value : text;
-  if (!text.trim()) return;
-  send({cmd: "send", page: ui.page, text, replyTo: ui.sel[ui.page] ?? null});
-  if (!keep) { $("#msgInput").value = ""; updateCount(); }
-}
-function updateCount() { const n = byteLen($("#msgInput").value), c = $("#count"); c.textContent = `${n}/${MAX}`; c.className = n > MAX ? "over" : "";
-  if (n > MAX) { S.status = {text: `Send text byte count exceeded. The message will be clipped to ${MAX} bytes.`, error: true}; renderStatus(); } }
-async function openPicker(mode) {
-  const pk = $("#picker");
-  if (ui.pickerMode === mode && pk.style.display === "block") return closePicker();
-  ui.pickerMode = mode; pk.style.display = "block";
-  $("#pickerTitle").textContent = mode === "tapback" ? "Tapback (sent immediately; a reply if a message is selected)" : "Insert emoji";
-  $("#pickerSearch").value = ""; $("#pickerSearch").focus();
-  if (!ui.emojis) { try { ui.emojis = await (await fetch("/api/emojis" + location.search)).json(); } catch (e) { ui.emojis = []; } }
-  fillPicker("");
-}
-function closePicker() { $("#picker").style.display = "none"; ui.pickerMode = null; $("#msgInput").focus(); }
-function fillPicker(q) {
-  const quick = ["thumbs up", "thumbs down", "red heart", "face with tears of joy", "face with open mouth", "crying face", "folded hands",
-    "party popper", "waving hand", "check mark button", "cross mark", "double exclamation mark", "red question mark", "fire"];
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  let list;
-  if (words.length) list = ui.emojis.filter(e => words.every(w => e[1].includes(w)));
-  else { const first = quick.map(n => ui.emojis.find(e => e[1].startsWith(n + " ") || e[1] === n)).filter(Boolean);
-    list = first.concat(ui.emojis.filter(e => !first.includes(e))); }
-  $("#pickerGrid").replaceChildren(...list.slice(0, 240).map(e => h("button", {title: e[1].split(" ").slice(0, 4).join(" "), onclick: () => pickEmoji(e[0])}, e[0])));
-}
-function pickEmoji(ch) {
-  const mode = ui.pickerMode; closePicker();
-  if (mode === "tapback") sendCurrent(ch, true);
-  else { const t = $("#msgInput"), a = t.selectionStart, b = t.selectionEnd; t.setRangeText(ch, a, b, "end"); t.focus(); updateCount(); }
-}
-
-/* ---------- nodes ---------- */
-function nodeHeader(n) { return n.displayName === String(n.id) ? n.displayName : `${n.shortName} ${n.id} ${n.displayName}`; }
-function labelOf(x) { while (Array.isArray(x) && x.length) x = x[0]; return String(x); }
-function descTree(items, path) {
-  const out = [];
-  for (const d of items) {
-    if (!Array.isArray(d)) out.push(h("div", {class: "leaf"}, String(d)));
-    else if (d.length <= 1) out.push(h("div", {class: "leaf"}, labelOf(d)));
-    else { const key = path + "/" + labelOf(d[0]);
-      out.push(h("details", {"data-key": key, open: ui.openKeys.has(key), ontoggle: e => toggleKey(e, key)}, h("summary", {}, labelOf(d[0])), descTree(d.slice(1), key))); }
-  }
-  return out;
-}
-function toggleKey(e, key) { e.stopPropagation(); e.target.open ? ui.openKeys.add(key) : ui.openKeys.delete(key); }
-function renderNodes() {
-  if (ui.tab !== "nodes") return;
-  const box = $("#nodeList"), top = box.scrollTop;
-  let list = S.nodes.slice(); const f = $("#nodeFilter").value;
-  if (f) { try { const re = new RegExp("^(?:" + f + ")"); list = list.filter(n => re.test(n.longName)); } catch (e) {} }
-  if ($("#hideOld").checked) { const cut = Date.now() / 1000 - 86400; list = list.filter(n => n.lastUpdate >= cut); }
-  const k = $("#nodeSort").value; list.sort((a, b) => a[k] < b[k] ? -1 : a[k] > b[k] ? 1 : 0);
-  box.replaceChildren(...list.map(n => {
-    const key = "node" + n.id, c = S.conn;
-    const acts = n.isLocal ? [h("span", {class: "local"}, "connected node")] : [
-      c.activeTraceRoute ? h("button", {class: "btn", title: "Stop waiting for the active trace route", onclick: ev => nodeAct(ev, "cancel", n)}, "Cancel trace")
-        : h("button", {class: "btn", onclick: ev => nodeAct(ev, "trace", n)}, "Trace Route"),
-      h("button", {class: "btn", onclick: ev => nodeAct(ev, "telemetry", n)}, "Request telemetry"),
-      h("button", {class: "btn", onclick: ev => nodeAct(ev, "dm", n)}, "DM")];
-    return h("details", {"data-key": key, open: ui.openKeys.has(key), ontoggle: e => toggleKey(e, key)},
-      h("summary", {}, nodeHeader(n), h("span", {class: "acts"}, acts)), descTree(n.desc, key));
-  }));
-  box.scrollTop = top;
-}
-function nodeAct(ev, action, n) { ev.preventDefault(); ev.stopPropagation(); if (action === "trace") ui.awaitingTrace = true; send({cmd: "nodeAction", action, nodeId: n.id}); }
-function expandOne(det) {
-  if (!det.open) { if (det.children.length > 1) det.open = true; return; }
-  [...det.children].filter(c => c.tagName === "DETAILS").forEach(expandOne);
-}
-
-/* ---------- trace routes ---------- */
-function renderTraces() {
-  if (ui.tab !== "traces") return;
-  const c = S.conn, sel = $("#traceSel"), prev = sel.value;
-  const cands = S.nodes.filter(n => !n.isLocal).sort((a, b) => a.displayName < b.displayName ? -1 : 1);
-  const sig = JSON.stringify(cands.map(n => n.id));
-  if (sel.dataset.sig !== sig) { sel.dataset.sig = sig;
-    sel.replaceChildren(h("option", {value: ""}, cands.length ? "Select node..." : "No nodes"), ...cands.map(n => h("option", {value: n.id}, n.displayName)));
-    sel.value = cands.some(n => String(n.id) === prev) ? prev : ""; }
-  const active = c.activeTraceRoute, an = active && S.nodes.find(n => n.id === active);
-  $("#btnTrace").disabled = !c.connected || !!active;
-  $("#btnTraceCancel").disabled = !active;
-  $("#traceWait").textContent = traceWaitText();
-  const box = $("#traceList");
-  if (!S.traces.length) { box.replaceChildren(h("div", {class: "empty"}, "No trace routes yet. Pick a node above, or use the Trace Route button on the Nodes tab.")); return; }
-  const col = (title, p) => h("div", {class: "col"}, h("b", {}, p ? p.header : title), p ? p.nodes.map(n => h("div", {class: "hop"}, n)) : h("span", {class: "hint"}, "no data"));
-  box.replaceChildren(...S.traces.map(t => h("div", {class: "trace"},
-    h("h4", {}, `Trace route to ${t.nodeName}`, h("span", {class: "time"}, t.when)),
-    t.error ? h("div", {class: "err"}, `No result: ${t.error}`) : h("div", {class: "cols"}, col("Forward", t.forward), col("Backward", t.backward)))));
-}
-
-/* ---------- settings ---------- */
-function renderSettings() {
-  const c = S.config;
-  document.querySelectorAll("[data-cfg]").forEach(i => { i.checked = !!c[i.dataset.cfg]; });
-  const set = (el, v) => { if (document.activeElement !== el) el.value = v; };
-  set($("#logDir"), c.LogDirectory || ""); set($("#tbKeyword"), c.AutoTapbackKeyword || "");
-  const sel = $("#tbChannel"); if (!sel.options.length) for (let i = 0; i < 8; i++) sel.append(h("option", {value: i}, i));
-  sel.value = c.AutoTapbackChannel ?? 0; $("#cfgPath").textContent = c.ConfigPath || "";
-}
-
-/* ---------- wiring ---------- */
-$("#btnConnect").onclick = () => send({cmd: "connect", port: $("#portSel").value});
-$("#portSel").onchange = e => ui.port = e.target.value;
-$("#btnClose").onclick = () => send({cmd: "close"});
-$("#btnClear").onclick = () => send({cmd: "clearLog", which: ui.logTab});
-$("#btnSend").onclick = () => sendCurrent();
-$("#btnClearMsg").onclick = () => { $("#msgInput").value = ""; updateCount(); };
-$("#btnEmoji").onclick = () => openPicker("emoji");
-$("#btnTapback").onclick = () => openPicker("tapback");
-$("#replyCancel").onclick = () => { ui.sel[ui.page] = null; renderMessages(); renderReplyBar(); };
-$("#pickerSearch").oninput = e => fillPicker(e.target.value);
-$("#pickerSearch").onkeydown = e => { if (e.key === "Enter") { const b = $("#pickerGrid button"); if (b) b.click(); } };
-$("#btnAddDm").onclick = () => { const v = $("#dmSel").value; if (v) send({cmd: "addDm", nodeId: Number(v)}); };
-$("#msgInput").oninput = updateCount;
-$("#msgInput").onkeydown = e => {
-  if (e.key !== "Enter" || e.isComposing) return;
-  const enterSends = !!S.config.UseEnterToSend;
-  if (enterSends ? !e.shiftKey : (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendCurrent(); }
-};
-$("#btnOpen").onclick = () => document.querySelectorAll("#nodeList > details").forEach(expandOne);
-$("#btnCloseAll").onclick = () => { ui.openKeys.clear(); document.querySelectorAll("#nodeList details").forEach(d => d.open = false); };
-["#nodeFilter", "#nodeSort", "#hideOld"].forEach(s => { $(s).oninput = renderNodes; $(s).onchange = renderNodes; });
-document.querySelectorAll("[data-cfg]").forEach(i => i.onchange = () => send({cmd: "config", key: i.dataset.cfg, value: i.checked}));
-$("#tbChannel").onchange = e => send({cmd: "config", key: "AutoTapbackChannel", value: Number(e.target.value)});
-$("#tbKeyword").oninput = e => send({cmd: "config", key: "AutoTapbackKeyword", value: e.target.value});
-$("#logDir").onkeydown = e => { if (e.key === "Enter") send({cmd: "config", key: "LogDirectory", value: e.target.value}); };
-$("#btnTrace").onclick = () => { const v = $("#traceSel").value; if (v) { ui.awaitingTrace = false; send({cmd: "nodeAction", action: "trace", nodeId: Number(v)}); } };
-$("#btnTraceCancel").onclick = () => { if (S.conn.activeTraceRoute) send({cmd: "nodeAction", action: "cancel", nodeId: S.conn.activeTraceRoute}); };
-$("#btnTraceClear").onclick = () => send({cmd: "clearTraces"});
-$("#btnSaveCfg").onclick = () => send({cmd: "saveConfig"});
-document.addEventListener("keydown", e => {
-  if (e.key === "Escape") { if ($("#picker").style.display === "block") closePicker(); else if (ui.sel[ui.page] != null) { ui.sel[ui.page] = null; renderMessages(); renderReplyBar(); } }
-});
-document.addEventListener("click", e => { if ($("#picker").style.display === "block" && !e.target.closest("#picker") && !e.target.closest("#btnEmoji") && !e.target.closest("#btnTapback")) closePicker(); });
-document.addEventListener("visibilitychange", () => { if (!document.hidden && ui.tab === "messages") { ui.unread[ui.page] = 0; renderSidebar(); } });
-applyTheme(); renderNav(); showTab("home"); connectWs();
-</script>
-</body>
-</html>
-"""
 
 if __name__ == '__main__':
     main()

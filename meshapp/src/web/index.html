@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flamingo MeshApp</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <h1>Flamingo MeshApp</h1>
+  <nav id="nav"></nav>
+  <div class="pill"><span class="dot" id="dot"></span><span id="pillText">connecting to server...</span></div>
+</header>
+<div id="banner">Lost contact with the MeshApp server - retrying...</div>
+<main>
+  <section id="tab-home">
+    <div class="toolbar">
+      <button class="btn" id="btnClear" title="Clears currently exposed log window">Clear</button>
+      <button class="btn primary" id="btnConnect" title="Connect to currently selected COM port. Only enabled if autoconnect is turned off.">Connect</button>
+      <select id="portSel" title="Detected COM Ports"></select>
+      <button class="btn" id="btnClose" title="Close the connected interface.">Close Interface</button>
+    </div>
+    <div class="tabs" id="logTabs"></div>
+    <pre class="log" id="logView"></pre>
+  </section>
+  <section id="tab-messages">
+    <div id="msgLayout">
+      <div id="sidebar">
+        <h3>Channels</h3><div id="chList"></div>
+        <h3>Direct messages</h3><div id="dmList"></div>
+        <div id="newdm">
+          <select id="dmSel" title="Node choice"></select>
+          <button class="btn" id="btnAddDm" title="Add DM tab for selected node if one is not already available">Add DM</button>
+        </div>
+      </div>
+      <div id="chat">
+        <div id="chatTitle"></div>
+        <div id="msgs"></div>
+        <div id="composer">
+          <div id="picker"><div id="pickerTitle"></div><input type="text" id="pickerSearch" placeholder="search emoji: thumbs, heart, smile ..."><div id="pickerGrid"></div></div>
+          <div id="replybar"><span id="replyText"></span><button id="replyCancel" title="Cancel reply (Esc)">&times;</button></div>
+          <textarea id="msgInput" placeholder="Message..."></textarea>
+          <div class="row">
+            <button class="btn primary" id="btnSend" title="Send message to the open conversation. If a message is selected, it will be a reply.">Send</button>
+            <button class="btn" id="btnClearMsg" title="Clear send message">Clear</button>
+            <button class="btn" id="btnEmoji" title="Add an emoji to the send message">&#128512; Emoji</button>
+            <button class="btn" id="btnTapback" title="Tapback - sends a single emoji to the open conversation. If a message is selected, then it will be a reply.">&#128077; Tapback</button>
+            <span class="spacer"></span><span id="count">0/200</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section id="tab-nodes">
+    <div class="toolbar">
+      <button class="btn" id="btnOpen">Open One Level</button>
+      <button class="btn" id="btnCloseAll">Close All</button>
+      <label>Filter <input type="text" id="nodeFilter" title="Filter node long names by regular expression" placeholder="regex"></label>
+      <label>Sort By <select id="nodeSort"><option>shortName</option><option>longName</option><option>lastUpdate</option><option>batteryLevel</option><option>hops</option></select></label>
+      <label title="Hide nodes that have not been contacted in the last 24 hours"><input type="checkbox" id="hideOld"> Hide old nodes</label>
+    </div>
+    <div id="nodeList"></div>
+  </section>
+  <section id="tab-traces">
+    <div class="toolbar">
+      <label>Node <select id="traceSel" title="Node to trace a route to"></select></label>
+      <button class="btn primary" id="btnTrace" title="Send a trace route request to the selected node">Trace Route</button>
+      <button class="btn" id="btnTraceCancel" title="Stop waiting for the active trace route">Cancel Active Trace</button>
+      <span id="traceWait" class="hint"></span>
+      <span class="spacer"></span>
+      <button class="btn" id="btnTraceClear">Clear results</button>
+    </div>
+    <div id="traceList"></div>
+  </section>
+  <section id="tab-settings">
+    <div id="settingsBody">
+      <fieldset><legend>General</legend>
+        <label title="Autoconnect if only one serial port is detected"><input type="checkbox" data-cfg="AutoConnect"> Autoconnect to serial port</label>
+        <label title="Enable echo of device debug output to the Device Log - warning - adversely affects performance!"><input type="checkbox" data-cfg="EnableDeviceLogEcho"> Enable Device Log Echo</label>
+        <label title="If checked, ENTER sends the message (Shift+Enter adds a new line). Otherwise Ctrl+Enter sends."><input type="checkbox" data-cfg="UseEnterToSend"> Enable ENTER to Send Message</label>
+        <label title="If checked, a short sound plays on new messages and connection changes."><input type="checkbox" data-cfg="EnableSounds"> Enable sound notifications</label>
+        <label>Log directory <input type="text" id="logDir" size="40" placeholder="empty = system temp (on the server)"></label>
+        <span class="hint">Log directory is on the machine running the server and takes effect on restart. Press Enter to save.</span>
+      </fieldset>
+      <fieldset><legend>Auto response</legend>
+        <label title="Enable channel monitoring for auto response"><input type="checkbox" data-cfg="AutoTapback"> Enable Auto Response</label>
+        <label>Channel <select id="tbChannel" title="Channel to monitor for auto response"></select></label>
+        <label>Keyword <input type="text" id="tbKeyword" title="Keyword (not case sensitive) that triggers auto response, must be first word in message."></label>
+      </fieldset>
+      <fieldset><legend>Display</legend>
+        <label title="Dark or light colour theme"><input type="checkbox" data-cfg="UseDarkStyle"> Use Dark Style</label>
+      </fieldset>
+      <div><button class="btn primary" id="btnSaveCfg">Save Config</button> <span class="hint" id="cfgPath"></span></div>
+    </div>
+  </section>
+</main>
+<div id="status"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
